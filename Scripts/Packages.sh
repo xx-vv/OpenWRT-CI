@@ -66,7 +66,7 @@ UPDATE_PACKAGE "diskmanager" "4IceG/luci-app-mini-diskmanager" "main"
 UPDATE_PACKAGE "easytier" "EasyTier/luci-app-easytier" "main"
 # QModem 与 MT5700 抢同一 AT 串口，且 TR3000.txt 里所有 qmodem 配置均已注释；
 # 不再克隆，省 clone 时间。如需恢复，取消下一行注释。
-UPDATE_PACKAGE "qmodem" "FUjr/QModem" "main"
+#UPDATE_PACKAGE "qmodem" "FUjr/QModem" "main"
 UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac miniupnpd sing-box luci-app-homeproxy luci-app-timewol luci-app-upnp luci-app-wolplus luci-app-wolultra"
 
 # ===== sing-box 过时补丁清理 =====
@@ -118,31 +118,41 @@ MT5700_REPO="xx-vv/luci-app-mt5700"
 UPDATE_PACKAGE "mt5700" "$MT5700_REPO" "main"
 #UPDATE_PACKAGE "mt5700m" "LianXia233/luci-app-mt5700m" "main"
 #UPDATE_PACKAGE "netmonitor" "LianXia233/luci-app-netmonitor" "main"
-UPDATE_PACKAGE "qmodem-generic" "LianXia233/luci-app-qmodem-generic" "main"
+#UPDATE_PACKAGE "qmodem-generic" "LianXia233/luci-app-qmodem-generic" "main"
 
 # ===== luci-app-mt5700 克隆结果校验 + 预编译注入 =====
 # 上游仓库结构调整、文件改名或漏推时在此尽早失败，避免数小时后才在编译阶段暴露。
+#
+# 二进制名从 src/Makefile 的 BIN 变量解析（上游 2026-11-25 已把 at-webserver
+# 改为 mt5700d）。解析不到时兜底 mt5700d；后续所有路径都用这个变量，
+# 上游再改名只需改这里或完全不动（只要 BIN 变量跟着变）。
 MT5700_DIR="./package/luci-app-mt5700"
+
+MT5700_BIN="$(sed -n 's/^BIN[[:space:]]*[:+]*=[^#]*release\/\([A-Za-z0-9._-][A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' \
+  "$MT5700_DIR/src/Makefile" 2>/dev/null | head -n1)"
+MT5700_BIN="${MT5700_BIN:-mt5700d}"
+echo "luci-app-mt5700 后端二进制名：$MT5700_BIN"
+[ -n "${GITHUB_ENV:-}" ] && echo "MT5700_BIN=$MT5700_BIN" >> "$GITHUB_ENV"
+
+# 只校验确定不会随二进制改名而变化的骨架文件；root/ 下的运行文件由
+# 上游 Makefile 的 install 段负责，编译期会自然暴露缺失，不再在这里硬编码。
 MT5700_REQUIRED="Makefile
 src/Makefile
 src/rust/Cargo.toml
-src/rust/Cargo.lock
-root/etc/init.d/at-webserver
-root/etc/uci-defaults/at-webserver
-root/etc/hotplug.d/iface/99-at-webserver
-root/etc/hotplug.d/usb/99-at-webserver
-root/usr/libexec/at-webserver/on-uplink.sh
-root/etc/config/at-webserver
-root/usr/share/rpcd/ucode/mt5700.uc
-root/usr/share/luci/menu.d/luci-app-mt5700.json
-root/usr/share/rpcd/acl.d/luci-app-mt5700.json
-htdocs/luci-static/resources/view/at-webserver/network_status.js
-po/zh_Hans/luci-app-mt5700.po"
+src/rust/Cargo.lock"
 MT5700_MISSING=""
 while read -r MT5700_FILE; do
 	[ -z "$MT5700_FILE" ] && continue
 	[ -f "$MT5700_DIR/$MT5700_FILE" ] || MT5700_MISSING="$MT5700_MISSING $MT5700_FILE"
 done <<< "$MT5700_REQUIRED"
+
+# root/ 下与二进制同名的运行文件单独校验（init 脚本 + libexec 入口）
+for MT5700_RUN in \
+	"root/etc/init.d/$MT5700_BIN" \
+	"root/usr/libexec/$MT5700_BIN/on-uplink.sh"; do
+	[ -f "$MT5700_DIR/$MT5700_RUN" ] || MT5700_MISSING="$MT5700_MISSING $MT5700_RUN"
+done
+
 if [ -n "$MT5700_MISSING" ]; then
 	echo "ERROR: ${MT5700_REPO} 仓库结构异常，缺少:$MT5700_MISSING" >&2
 	exit 1
@@ -150,11 +160,8 @@ fi
 
 # 强制修复可执行权限，防止上游在跨平台合并时丢失 x 位导致 Smoke Test 失败
 for SCRIPT in \
-	"root/etc/init.d/at-webserver" \
-	"root/etc/uci-defaults/at-webserver" \
-	"root/etc/hotplug.d/iface/99-at-webserver" \
-	"root/etc/hotplug.d/usb/99-at-webserver" \
-	"root/usr/libexec/at-webserver/on-uplink.sh"; do
+	"root/etc/init.d/$MT5700_BIN" \
+	"root/usr/libexec/$MT5700_BIN/on-uplink.sh"; do
 	chmod 0755 "$MT5700_DIR/$SCRIPT" 2>/dev/null || true
 done
 
@@ -169,18 +176,18 @@ echo "luci-app-mt5700 version: $MT5700_INFO"
 # 既没有宿主 cargo/rustc，也不适合在 CI 里临时拉起 feeds/packages/lang/rust
 # （host rust 要现场编译 LLVM，动辄 1~2 小时且占 20GB 磁盘）。
 # 因此 WRT-CORE-MT5700.yml 在编译前用 rustup + zig 交叉编译出 aarch64 musl 静态
-# 二进制，放到 src/prebuilt/at-webserver；这里把上游 src/Makefile 的 compile 目标
+# 二进制，放到 src/prebuilt/<MT5700_BIN>；这里把上游 src/Makefile 的 compile 目标
 # 改成「有预编译产物就直接装，否则回退上游 cargo 构建」，install 目标无需改动。
 # 上游若调整 compile 规则，正则匹配数量校验会立刻失败，而不是静默编出旧逻辑。
 PREPARE_MT5700_PREBUILT() {
 	local MAKE_FILE="$MT5700_DIR/src/Makefile"
 
-	python3 - "$MAKE_FILE" <<'PY'
+	python3 - "$MAKE_FILE" "$MT5700_BIN" <<'PY'
 import io
 import re
 import sys
 
-path = sys.argv[1]
+path, bin_name = sys.argv[1], sys.argv[2]
 src = io.open(path, encoding='utf-8').read()
 
 if 'MT5700_PREBUILT_HOOK' in src:
@@ -192,12 +199,12 @@ if re.search(r'^install:', src, re.M) is None:
 
 new_compile = '''# ==== MT5700_PREBUILT_HOOK（本仓库深度适配，勿手改）====
 # 固件构建阶段 PATH 内没有 cargo；CI 已用 rustup + zig 交叉编译出静态后端，
-# 放在 src/prebuilt/at-webserver。存在时直接复制到 $(BIN)，否则回退上游 cargo 构建。
+# 放在 src/prebuilt/%(bin)s。存在时直接复制到 $(BIN)，否则回退上游 cargo 构建。
 compile:
-	@if [ -x "$(CURDIR)/prebuilt/at-webserver" ]; then \\
-		echo "==> [mt5700] 使用预编译后端: $(CURDIR)/prebuilt/at-webserver"; \\
+	@if [ -x "$(CURDIR)/prebuilt/%(bin)s" ]; then \\
+		echo "==> [mt5700] 使用预编译后端: $(CURDIR)/prebuilt/%(bin)s"; \\
 		mkdir -p "$(dir $(BIN))"; \\
-		cp -f "$(CURDIR)/prebuilt/at-webserver" "$(BIN)"; \\
+		cp -f "$(CURDIR)/prebuilt/%(bin)s" "$(BIN)"; \\
 	else \\
 		echo "==> [mt5700] cargo build: ARCH=$(ARCH) ARCH_PACKAGES=$(ARCH_PACKAGES) RUST_TARGET=$(RUST_TARGET)"; \\
 		cd $(RUST_DIR) && \\
@@ -207,16 +214,15 @@ compile:
 	test -x "$(BIN)" || { echo "ERROR: 未产出后端二进制 $(BIN)"; exit 1; }
 	@echo "==> [mt5700] 后端二进制就绪: $(BIN)"
 
-'''
+''' % {'bin': bin_name}
 
 # 用 lambda 作为替换参数，避免 re.subn 把 new_compile 里的反斜杠当转义序列解析
-# （Python 替换字符串对 \ + 非数字字符的解析行为在旧版本上可能报 bad escape）
 patched, n = re.subn(r'(?ms)^compile:.*?(?=^install:)', lambda m: new_compile, src)
 if n != 1:
     sys.exit('ERROR: src/Makefile 的 compile 目标匹配数量为 %d（期望 1），上游结构已变更' % n)
 
 io.open(path, 'w', encoding='utf-8', newline='\n').write(patched)
-print('luci-app-mt5700: 已注入预编译后端分支')
+print('luci-app-mt5700: 已注入预编译后端分支（prebuilt/%s）' % bin_name)
 PY
 }
 
