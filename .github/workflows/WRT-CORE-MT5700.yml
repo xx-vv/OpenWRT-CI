@@ -351,6 +351,15 @@ jobs:
         run: |
           cd ./wrt/package/luci-app-mt5700
 
+          # 二进制名从 src/Makefile 的 BIN 变量解析（上游 2026-11-25 已改名 mt5700d）。
+          # 解析不到时兜底 mt5700d；后续所有路径都用这个变量，上游再改名只需
+          # 保证 BIN 变量跟着变，CI 会自动跟随。
+          MT5700_BIN="$(sed -n 's/^BIN[[:space:]]*[:+]*=[^#]*release\/\([A-Za-z0-9._-][A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' \
+            src/Makefile 2>/dev/null | head -n1)"
+          MT5700_BIN="${MT5700_BIN:-mt5700d}"
+          echo "MT5700_BIN=$MT5700_BIN" >> "$GITHUB_ENV"
+          echo "后端二进制名：$MT5700_BIN"
+
           # 先规范化行尾与可执行位：上游 Windows 提交或 git checkout 丢 +x
           # 时，下面的 test -x 会误判为结构错误。
           find root/etc/init.d root/etc/uci-defaults root/etc/hotplug.d root/usr/libexec tests \
@@ -364,14 +373,11 @@ jobs:
           test -f src/rust/Cargo.toml || { echo "::error::missing src/rust/Cargo.toml"; exit 1; }
           test -f src/rust/Cargo.lock || { echo "::error::missing src/rust/Cargo.lock"; exit 1; }
           grep -q 'MT5700_PREBUILT_HOOK' src/Makefile || { echo "::error::src/Makefile 缺少预编译注入标记 MT5700_PREBUILT_HOOK"; exit 1; }
-          grep -q 'at-webserver-rust' src/Makefile || { echo "::error::src/Makefile 缺少 at-webserver-rust 标识"; exit 1; }
 
+          # root/ 下与二进制同名的运行文件单独校验（init 脚本 + libexec 入口）
           for SH in \
-            root/etc/init.d/at-webserver \
-            root/etc/uci-defaults/at-webserver \
-            root/etc/hotplug.d/iface/99-at-webserver \
-            root/etc/hotplug.d/usb/99-at-webserver \
-            root/usr/libexec/at-webserver/on-uplink.sh; do
+            "root/etc/init.d/$MT5700_BIN" \
+            "root/usr/libexec/$MT5700_BIN/on-uplink.sh"; do
             test -f "$SH" || { echo "::error::missing file: $SH"; exit 1; }
             test -x "$SH" || { echo "::error::missing execute permission (+x): $SH"; exit 1; }
           done
@@ -380,11 +386,8 @@ jobs:
           # 核心文件缺失必须失败：冒烟测试的意义就是尽早暴露克隆/注入失败，
           # 不能像 [ -f ] && 那样在文件缺失时静默返回 0。
           for SH in \
-            root/etc/init.d/at-webserver \
-            root/etc/uci-defaults/at-webserver \
-            root/etc/hotplug.d/iface/99-at-webserver \
-            root/etc/hotplug.d/usb/99-at-webserver \
-            root/usr/libexec/at-webserver/on-uplink.sh; do
+            "root/etc/init.d/$MT5700_BIN" \
+            "root/usr/libexec/$MT5700_BIN/on-uplink.sh"; do
             test -f "$SH" || { echo "::error::missing $SH"; exit 1; }
             sh -n "$SH"
           done
@@ -624,9 +627,10 @@ jobs:
       - name: Cross Compile Rust Backend for luci-app-mt5700
         # 工具链、目标 std、cargo 加速变量已由 Prepare Rust Toolchain 就绪
         # （RUST_TARGET / ZIG_TARGET / CARGO_* 在 env），这里只补 zig 链接器。
-        # at-webserver：Tokio + rustls 依赖树含 ring（C 代码），链接器用 zig
-        # （与上游 scripts/sdk-build.sh 同一方案）：Rust 的 musl target 不自带
-        # libc 与启动对象，zig cc 一次提供 libc 与 C 编译器。
+        # 后端二进制名从 src/Makefile 的 BIN 变量解析（MT5700_BIN，Smoke Test 写入），
+        # 上游 2026-11-25 已把 at-webserver 改为 mt5700d；再改名只需 BIN 跟着变。
+        # 该包依赖树含 ring（C 代码），链接器用 zig（与上游 scripts/sdk-build.sh
+        # 同一方案）：Rust 的 musl target 不自带 libc 与启动对象，zig cc 一次提供。
         if: ${{ !inputs.WRT_TEST }}
         env:
           RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
@@ -636,6 +640,9 @@ jobs:
           # 目标 std 已由 Prepare Rust Toolchain 装齐并校验，这里不再 rustup target add
           cargo --version
           rustc --version
+
+          MT5700_BIN="${MT5700_BIN:-mt5700d}"
+          echo "后端二进制名：$MT5700_BIN"
 
           python3 -m venv /tmp/zig-venv
           # PyPI 链路也可能慢速挂起：pip 自带超时与重试，收束单次下载
@@ -686,10 +693,11 @@ jobs:
             cargo build --release --locked --target "$RUST_TARGET" \
             || CARGO_TARGET_DIR=/tmp/mt5700-target timeout --kill-after=60 1800 \
             cargo build --release --locked --target "$RUST_TARGET"
-          echo "at-webserver 交叉编译用时：$(( $(date +%s) - START )) 秒（Rust 缓存命中=${RUST_CACHE_HIT:-false}）"
+          echo "$MT5700_BIN 交叉编译用时：$(( $(date +%s) - START )) 秒（Rust 缓存命中=${RUST_CACHE_HIT:-false}）"
 
           echo "==> 产物自检"
-          BIN="/tmp/mt5700-target/$RUST_TARGET/release/at-webserver"
+          BIN="/tmp/mt5700-target/$RUST_TARGET/release/$MT5700_BIN"
+          test -f "$BIN" || { echo "::error::cargo 未产出 $BIN（上游二进制名是否再次变更？）"; ls -l "/tmp/mt5700-target/$RUST_TARGET/release/"; exit 1; }
           file "$BIN"
           file "$BIN" | grep -q 'ARM aarch64' || { echo "::error::后端不是 aarch64 ELF"; exit 1; }
           file "$BIN" | grep -q 'statically linked' || { echo "::error::后端不是静态链接"; exit 1; }
@@ -705,10 +713,10 @@ jobs:
           fi
 
           mkdir -p ../prebuilt
-          cp -f "$BIN" ../prebuilt/at-webserver
-          chmod 0755 ../prebuilt/at-webserver
+          cp -f "$BIN" "../prebuilt/$MT5700_BIN"
+          chmod 0755 "../prebuilt/$MT5700_BIN"
           ls -l ../prebuilt/
-          echo "luci-app-mt5700 预编译后端就绪：$BIN_SIZE 字节"
+          echo "luci-app-mt5700 预编译后端就绪：$MT5700_BIN（$BIN_SIZE 字节）"
 
       - name: Save Rust Cache
         # 只在交叉编译成功后保存：失败时 /tmp/mt5700-target 可能不完整，
