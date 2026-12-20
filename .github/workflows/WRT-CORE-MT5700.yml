@@ -212,9 +212,8 @@ jobs:
 
       - name: Initialization Values
         id: initialize-values
+        env:
+          CFG: ${{ inputs.WRT_CONFIG }}
         run: |
           # 记录 job 起始时间：Compile Firmware 用它把编译预算收敛到 job 上限之内
-          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-
-          WRT_TARGET=$(grep -m 1 -oP '^CONFIG_TARGET_\K[^=_]+(?=\=y)' "./Config/$WRT_CONFIG.txt")
-          WRT_SUBTARGET=$(grep -m 1 -oP "^CONFIG_TARGET_${WRT_TARGET}_\K[^=_]+
+          echo "JOB_START
