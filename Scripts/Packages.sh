@@ -144,10 +144,11 @@ while read -r MT5700_FILE; do
 	[ -f "$MT5700_DIR/$MT5700_FILE" ] || MT5700_MISSING="$MT5700_MISSING $MT5700_FILE"
 done <<< "$MT5700_REQUIRED"
 
-# root/ 下与二进制同名的运行文件单独校验（init 脚本 + libexec 入口）
+# root/ 下与二进制同名的运行文件单独校验（init 脚本）。
+# 注：上游 luci-app-mt5700 v2.2.0 起已移除 root/usr/libexec/$MT5700_BIN/on-uplink.sh，
+# 这里只校验 init 脚本；libexec 入口是否恢复由上游 Makefile install 段决定。
 for MT5700_RUN in \
-	"root/etc/init.d/$MT5700_BIN" \
-	"root/usr/libexec/$MT5700_BIN/on-uplink.sh"; do
+	"root/etc/init.d/$MT5700_BIN"; do
 	[ -f "$MT5700_DIR/$MT5700_RUN" ] || MT5700_MISSING="$MT5700_MISSING $MT5700_RUN"
 done
 
@@ -158,8 +159,7 @@ fi
 
 # 强制修复可执行权限，防止上游在跨平台合并时丢失 x 位导致 Smoke Test 失败
 for SCRIPT in \
-	"root/etc/init.d/$MT5700_BIN" \
-	"root/usr/libexec/$MT5700_BIN/on-uplink.sh"; do
+	"root/etc/init.d/$MT5700_BIN"; do
 	chmod 0755 "$MT5700_DIR/$SCRIPT" 2>/dev/null || true
 done
 
